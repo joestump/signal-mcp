@@ -41,8 +41,6 @@ from fastmcp import FastMCP
 from fastmcp.resources import ResourceContent, ResourceResult
 from mcp import types as mcp_types
 from mcp.shared.exceptions import McpError
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
-
 from mcp.types import (
     INVALID_PARAMS,
     ErrorData,
@@ -50,6 +48,7 @@ from mcp.types import (
     Request,
     RequestParams,
 )
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 logger = logging.getLogger(__name__)
 

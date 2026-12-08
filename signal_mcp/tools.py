@@ -40,7 +40,6 @@ from signal_mcp.routing import (
     get_session_registry,
     normalize_agent_id,
 )
-from signal_mcp.skills import register_skills
 from signal_mcp.rpc import (
     SignalCLIError,
     SignalDisconnectedError,
@@ -48,6 +47,7 @@ from signal_mcp.rpc import (
     UntrustedRecipientError,
     get_client,
 )
+from signal_mcp.skills import register_skills
 
 logger = logging.getLogger(__name__)
 
