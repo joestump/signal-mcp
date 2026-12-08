@@ -17,6 +17,10 @@ dependencies = [
     # signal_mcp.channel imports directly (mcp.server.stdio, mcp.types).
     # Declared explicitly rather than leaned on transitively.
     "mcp>=1.29.0,<2",
+    # SKILL.md frontmatter parsing for the Skills extension (signal_mcp.skills).
+    # Currently arrives only transitively (via jsonschema-path); declared so a
+    # dependency reshuffle can't silently break skill loading.
+    "pyyaml>=6.0",
 ]
 
 [build-system]
@@ -41,6 +45,8 @@ test = [
 dev = [
     "mypy>=1.15.0",
     "ruff>=0.11.2",
+    # Type stubs for the pyyaml runtime dependency (signal_mcp.skills).
+    "types-pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]

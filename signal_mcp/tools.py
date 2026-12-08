@@ -47,6 +47,7 @@ from signal_mcp.rpc import (
     UntrustedRecipientError,
     get_client,
 )
+from signal_mcp.skills import register_skills
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,9 @@ mcp = FastMCP(
     experimental_capabilities={"claude/channel": {}},
 )
 register_prompts(mcp)
+# Skills extension (SEP-2640): publishes the bundled Agent Skills under
+# signal_mcp/_skills over skills/list, skills/get, and skill:// resources.
+register_skills(mcp)
 
 # ---------------------------------------------------------------------------
 # A2UI resource registrations (SPEC-0001)
