@@ -40,6 +40,7 @@ from signal_mcp.routing import (
     get_session_registry,
     normalize_agent_id,
 )
+from signal_mcp.skills import register_skills
 from signal_mcp.rpc import (
     SignalCLIError,
     SignalDisconnectedError,
@@ -61,6 +62,9 @@ mcp = FastMCP(
     experimental_capabilities={"claude/channel": {}},
 )
 register_prompts(mcp)
+# Skills extension (SEP-2640): publishes the bundled Agent Skills under
+# signal_mcp/_skills over skills/list, skills/get, and skill:// resources.
+register_skills(mcp)
 
 # ---------------------------------------------------------------------------
 # A2UI resource registrations (SPEC-0001)

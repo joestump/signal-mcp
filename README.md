@@ -28,6 +28,7 @@ reactions — through a long-running `signal-cli daemon`.
   - [Central HTTP channel mode and reply routing](#central-http-channel-mode-and-reply-routing)
 - [Tools](#tools)
 - [A2UI chat surfaces](#a2ui-chat-surfaces)
+- [Agent Skills](#agent-skills)
 - [Prompts](#prompts)
   - [User-defined prompts](#user-defined-prompts)
 - [Development](#development)
@@ -46,6 +47,8 @@ reactions — through a long-running `signal-cli daemon`.
 - Restrict who the server may message with a trusted-recipients allowlist
 - Gate inbound messages on a trusted-senders allowlist — deny-by-default in
   channel mode, so strangers can't inject prompts into the agent's context
+- Ship bundled Agent Skills over the Skills-over-MCP extension, so capable
+  hosts discover and lazily load Signal usage guidance alongside the server
 - Talks to a persistent `signal-cli daemon`, so calls are fast and never fight
   over the account lock
 
@@ -935,6 +938,26 @@ Three configurable caps bound memory use:
 
 See the [A2UI-over-MCP transport guide](https://a2ui.org/guides/a2ui_over_mcp/)
 for the normative wire contract.
+
+## Agent Skills
+
+The server bundles [Agent Skills](https://agentskills.io) and serves them over
+the [Skills-over-MCP extension](https://modelcontextprotocol.io/extensions/skills/overview)
+(`io.modelcontextprotocol/skills`, SEP-2640). MCP hosts that implement the
+extension discover skills with `skills/list`, verify each file against its
+SHA-256 digest and size, and load `SKILL.md` lazily through `resources/read` —
+guidance ships with the server it describes, and users install nothing
+separately. Hosts without the extension simply see ordinary `skill://`
+resources. Client support: Claude and Claude Code (public beta, on by default
+for Pro/Max/Ultra).
+
+| Skill | URI | Teaches |
+|-------|-----|---------|
+| `signal-messaging` | `skill://signal-messaging/SKILL.md` | Signal's plaintext formatting rules, tool choice, attachments, the trust model |
+
+Skills live under `signal_mcp/_skills/` and update with the server release.
+The wire contract and the interim mcp 1.x implementation details are in
+[ADR-0003](docs/adrs/ADR-0003-skills-over-mcp.md).
 
 ## Prompts
 

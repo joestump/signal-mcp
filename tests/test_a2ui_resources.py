@@ -35,8 +35,14 @@ def test_index_resources_registered():
 
 
 def test_all_a2ui_surfaces_are_templates():
-    """No A2UI surface advertises as a concrete resource."""
-    assert asyncio.run(mcp.list_resources()) == []
+    """No A2UI surface advertises as a concrete resource.
+
+    The only concrete resources on this server are skill files (SEP-2640
+    Skills extension, ``skill://`` URIs); every A2UI surface stays a
+    template so hosts see them under resourceTemplates/list.
+    """
+    resources = asyncio.run(mcp.list_resources())
+    assert all(str(r.uri).startswith("skill://") for r in resources), resources
     assert len(_templates()) == 4
 
 
