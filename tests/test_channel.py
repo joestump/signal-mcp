@@ -14,6 +14,7 @@ from signal_mcp.channel import (
 )
 from signal_mcp.config import config
 from signal_mcp.parse import Attachment, MessageResponse, Reaction
+from tests.helpers import initialized_client
 
 
 class FakeWriteStream:
@@ -92,23 +93,31 @@ def _attachment_msg(
     )
 
 
-def _run_forwarder(messages, prefix="", account=""):
+def _run_forwarder(messages, prefix="", account="", auto_read="on", stdio_client=None):
     """Run the forwarder just long enough to drain queued messages, then cancel.
     Returns (sent_notifications, fake_client).
 
     ``config`` is a process-global, so the values this helper overrides are
     restored afterwards — otherwise a test that needs an ``account`` set would
     leak it into every module that runs after it.
+
+    ``auto_read`` defaults to ``"on"`` with an initialized stdio client, NOT
+    the production default ``"off"``: the receipt tests in this module check
+    the rules below the auto-read gate (sync-sent, reactions, filtering), and
+    under ``"off"`` their "no receipt" assertions would pass vacuously. The
+    gate itself is covered by the ``--auto-read`` tests further down.
     """
     fake_client = FakeClient(messages)
     stream = FakeWriteStream()
-    saved_prefix, saved_account = config.prefix, config.account
+    client_state = stdio_client if stdio_client is not None else initialized_client()
+    saved = config.prefix, config.account, config.auto_read
     config.prefix = prefix
     config.account = account
+    config.auto_read = auto_read
 
     async def _runner():
         with patch.object(rpc, "client", fake_client):
-            task = asyncio.create_task(_forward_channel_messages(stream))
+            task = asyncio.create_task(_forward_channel_messages(stream, client_state))
             await asyncio.sleep(0.15)
             task.cancel()
             try:
@@ -120,7 +129,7 @@ def _run_forwarder(messages, prefix="", account=""):
     try:
         return asyncio.run(_runner())
     finally:
-        config.prefix, config.account = saved_prefix, saved_account
+        config.prefix, config.account, config.auto_read = saved
 
 
 def test_forwards_text_message():
@@ -771,3 +780,177 @@ def test_inbound_reaction_still_forwards_under_a_prefix():
     )
     assert len(sent) == 1
     assert sent[0].message.root.params["meta"]["sender"] == OTHER
+
+
+# --- --auto-read gate (read receipts) -----------------------------------------
+#
+# A read receipt from a linked device is synced to the account's other
+# devices, so on a human's own number it marks the message read on their
+# phone and silences the notification. These tests pin who may trigger one.
+
+# What Claude Code 2.1.x and Crush send at initialize: nothing about channels,
+# whether or not the session opted the server in as a channel.
+_UNDECLARED_CAPS = {"roots": {"listChanged": True}, "elicitation": {}}
+_DECLARED_CAPS = {**_UNDECLARED_CAPS, "experimental": {"claude/channel": {}}}
+
+
+def _receipt_calls(fake):
+    return [c for c in fake.calls if c[0] == "sendReceipt"]
+
+
+def test_auto_read_defaults_to_off():
+    """Risky by default is wrong: a fresh config never auto-sends receipts."""
+    from signal_mcp.config import SignalConfig
+
+    assert SignalConfig().auto_read == "off"
+
+
+def test_auto_read_off_sends_no_receipt_even_to_a_declaring_client():
+    """The default wins over the client: forwarded, but never marked read."""
+    sent, fake = _run_forwarder(
+        [_text_msg("hello", sender="+15551234567")],
+        auto_read="off",
+        stdio_client=initialized_client(declares_channel=True),
+    )
+    assert len(sent) == 1
+    assert _receipt_calls(fake) == []
+
+
+def test_client_mode_no_receipt_for_a_client_that_did_not_opt_in():
+    """The 2026-12-21 incident shape: a stdio client that never declared it
+    consumes channel events (a plain session that did not load the channel)
+    still gets the notification written to it, but no receipt is sent."""
+    sent, fake = _run_forwarder(
+        [_text_msg("hello", sender="+15551234567")],
+        auto_read="client",
+        stdio_client=initialized_client(declares_channel=False),
+    )
+    assert len(sent) == 1
+    assert _receipt_calls(fake) == []
+
+
+def test_client_mode_receipt_for_an_opted_in_client():
+    """A client that declared claude/channel at initialize gets one receipt."""
+    ts = 1744185565466
+    sent, fake = _run_forwarder(
+        [_text_msg("hello", sender="+15551234567", timestamp=ts)],
+        auto_read="client",
+        stdio_client=initialized_client(declares_channel=True),
+    )
+    assert len(sent) == 1
+    receipts = _receipt_calls(fake)
+    assert len(receipts) == 1
+    assert receipts[0][1]["recipient"] == ["+15551234567"]
+    assert receipts[0][1]["targetTimestamp"] == ts
+
+
+def test_auto_read_on_overrides_a_missing_declaration():
+    """--auto-read on is the operator vouching for the client."""
+    _, fake = _run_forwarder(
+        [_text_msg("hello", sender="+15551234567")],
+        auto_read="on",
+        stdio_client=initialized_client(declares_channel=False),
+    )
+    assert len(_receipt_calls(fake)) == 1
+
+
+def test_no_receipt_before_the_client_initializes():
+    """The forwarder starts before the MCP handshake. A message written to a
+    client that has not finished initialize was not consumed, even under
+    --auto-read on."""
+    from signal_mcp.channel import StdioClientState
+
+    sent, fake = _run_forwarder(
+        [_text_msg("hello", sender="+15551234567")],
+        auto_read="on",
+        stdio_client=StdioClientState(),
+    )
+    assert len(sent) == 1
+    assert _receipt_calls(fake) == []
+
+
+def test_client_declares_channel_cases():
+    from mcp.types import ClientCapabilities
+
+    from signal_mcp.channel import client_declares_channel
+
+    assert not client_declares_channel(None)
+    assert not client_declares_channel(ClientCapabilities())
+    assert not client_declares_channel(
+        ClientCapabilities.model_validate(_UNDECLARED_CAPS)
+    )
+    assert not client_declares_channel(
+        ClientCapabilities.model_validate({"experimental": {"other/thing": {}}})
+    )
+    assert client_declares_channel(ClientCapabilities.model_validate(_DECLARED_CAPS))
+
+
+def _initialize_over_stdio_path(capabilities: dict):
+    """Drive a real MCP ``initialize`` through the low-level server run loop
+    that :func:`run_channel_async` uses, with the channel middleware
+    installed, and return the recorded client state.
+
+    This is the wiring that matters: if fastmcp ever stopped routing
+    ``initialize`` through middleware on this path, the state would stay
+    uninitialized and these tests would fail rather than silently pass.
+    """
+    import anyio
+    from mcp.shared.message import SessionMessage
+    from mcp.types import JSONRPCMessage, JSONRPCRequest
+
+    from signal_mcp.channel import (
+        ChannelClientMiddleware,
+        StdioClientState,
+        mcp,
+    )
+
+    state = StdioClientState()
+    middleware = ChannelClientMiddleware(state)
+
+    async def scenario():
+        client_send, server_read = anyio.create_memory_object_stream[
+            SessionMessage | Exception
+        ](10)
+        server_send, client_read = anyio.create_memory_object_stream[SessionMessage](10)
+        init_options = mcp._mcp_server.create_initialization_options(
+            experimental_capabilities={"claude/channel": {}}
+        )
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(mcp._mcp_server.run, server_read, server_send, init_options)
+            request = JSONRPCRequest(
+                jsonrpc="2.0",
+                id=1,
+                method="initialize",
+                params={
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": capabilities,
+                    "clientInfo": {"name": "probe-client", "version": "0"},
+                },
+            )
+            await client_send.send(SessionMessage(JSONRPCMessage(root=request)))
+            with anyio.fail_after(5):
+                response = await client_read.receive()
+            tg.cancel_scope.cancel()
+        return response
+
+    mcp.add_middleware(middleware)
+    try:
+        response = asyncio.run(scenario())
+    finally:
+        mcp.middleware.remove(middleware)
+    result = response.message.root.result
+    assert "claude/channel" in result["capabilities"]["experimental"]
+    return state
+
+
+def test_initialize_records_a_client_that_did_not_declare():
+    state = _initialize_over_stdio_path(_UNDECLARED_CAPS)
+    assert state.initialized
+    assert state.client_name == "probe-client"
+    assert not state.consumes_channel
+
+
+def test_initialize_records_a_declaring_client():
+    state = _initialize_over_stdio_path(_DECLARED_CAPS)
+    assert state.initialized
+    assert state.consumes_channel

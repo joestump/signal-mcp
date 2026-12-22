@@ -15,6 +15,7 @@ from signal_mcp.channel import _forward_channel_messages
 from signal_mcp.config import _load_trusted_senders, config, is_trusted_sender
 from signal_mcp.parse import MessageResponse
 from signal_mcp.tools import receive_message
+from tests.helpers import initialized_client
 
 OPERATOR = "+15550001111"
 ALICE = "+15555550101"
@@ -28,6 +29,9 @@ def _reset_config(monkeypatch):
     monkeypatch.setattr(config, "operator", OPERATOR)
     monkeypatch.setattr(config, "prefix", "")
     monkeypatch.setattr(config, "channel_mode", False)
+    # Receipts here prove which messages passed the sender gate, so the
+    # auto-read gate above it is opened (it is covered in test_channel.py).
+    monkeypatch.setattr(config, "auto_read", "on")
     monkeypatch.setattr(config, "trusted_senders", frozenset())
 
 
@@ -78,7 +82,9 @@ def _run_forwarder(messages):
 
     async def _runner():
         with patch.object(rpc, "client", fake_client):
-            task = asyncio.create_task(_forward_channel_messages(stream))
+            task = asyncio.create_task(
+                _forward_channel_messages(stream, initialized_client())
+            )
             await asyncio.sleep(0.15)
             task.cancel()
             try:

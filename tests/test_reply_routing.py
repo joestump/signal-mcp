@@ -1,6 +1,7 @@
 """Tests for SPEC-0002: quote parsing, reply meta, and channel dispatch."""
 
 import asyncio
+from typing import Any
 from unittest.mock import patch
 
 
@@ -228,6 +229,10 @@ def _setup_routing(monkeypatch, account=ACCOUNT, default_agent=""):
     monkeypatch.setattr(config, "channel_mode", True)
     monkeypatch.setattr(config, "transport", "http")
     monkeypatch.setattr(config, "default_agent", default_agent)
+    # Receipt assertions here are about routing (one per message, none when
+    # nobody got it), so the auto-read gate is opened; the gate itself is
+    # covered in test_channel.py.
+    monkeypatch.setattr(config, "auto_read", "on")
     monkeypatch.setattr(config, "trusted_senders", frozenset({"+15550001111"}))
     monkeypatch.setattr(config, "operator", "+15550001111")
     routing.reset_routing_state()
@@ -439,3 +444,73 @@ class TestChannelDispatch:
         assert notif.method == "notifications/claude/channel"
         assert "route_status" not in notif.params["meta"]
         assert notif.params["meta"]["in_reply_to_timestamp"] == "1700"
+
+
+class _DeclaringSession(_RecordingSession):
+    """A session whose client declared claude/channel at initialize."""
+
+    def __init__(self, declares_channel: bool) -> None:
+        super().__init__()
+        from mcp.types import (
+            ClientCapabilities,
+            Implementation,
+            InitializeRequestParams,
+        )
+
+        experimental: dict[str, dict[str, Any]] | None = (
+            {"claude/channel": {}} if declares_channel else None
+        )
+        self.client_params = InitializeRequestParams(
+            protocolVersion="2025-06-18",
+            capabilities=ClientCapabilities(experimental=experimental),
+            clientInfo=Implementation(name="probe", version="0"),
+        )
+
+
+def _receipts(client):
+    return [p for m, p in client.calls if m == "sendReceipt"]
+
+
+class TestAutoReadOverHttp:
+    """--auto-read is checked per recipient session over HTTP."""
+
+    def test_client_mode_no_receipt_when_no_recipient_declared(self, monkeypatch):
+        _, sessions = _setup_routing(monkeypatch)
+        monkeypatch.setattr(config, "auto_read", "client")
+        a = _DeclaringSession(declares_channel=False)
+        sessions.register("agent-a", "s1", a)
+
+        client = _run_forwarder(monkeypatch, [_plain_msg()])
+        assert len(a.notifications) == 1
+        assert _receipts(client) == []
+
+    def test_client_mode_one_receipt_when_a_recipient_declared(self, monkeypatch):
+        _, sessions = _setup_routing(monkeypatch)
+        monkeypatch.setattr(config, "auto_read", "client")
+        sessions.register("agent-a", "s1", _DeclaringSession(declares_channel=False))
+        sessions.register("agent-b", "s2", _DeclaringSession(declares_channel=True))
+
+        client = _run_forwarder(monkeypatch, [_plain_msg()])
+        assert len(_receipts(client)) == 1
+
+    def test_client_mode_failed_delivery_to_the_declarer_sends_none(self, monkeypatch):
+        """Only a session that actually received the event counts."""
+        _, sessions = _setup_routing(monkeypatch)
+        monkeypatch.setattr(config, "auto_read", "client")
+        declarer = _DeclaringSession(declares_channel=True)
+        declarer.fail = True
+        sessions.register("agent-a", "s1", _DeclaringSession(declares_channel=False))
+        sessions.register("agent-b", "s2", declarer)
+
+        client = _run_forwarder(monkeypatch, [_plain_msg()])
+        assert _receipts(client) == []
+
+    def test_off_sends_none_even_to_a_declaring_session(self, monkeypatch):
+        _, sessions = _setup_routing(monkeypatch)
+        monkeypatch.setattr(config, "auto_read", "off")
+        a = _DeclaringSession(declares_channel=True)
+        sessions.register("agent-a", "s1", a)
+
+        client = _run_forwarder(monkeypatch, [_plain_msg()])
+        assert len(a.notifications) == 1
+        assert _receipts(client) == []
