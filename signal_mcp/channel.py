@@ -10,11 +10,16 @@ import contextlib
 import logging
 import os
 import re
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, NamedTuple
 
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 from mcp.types import (
+    ClientCapabilities,
+    InitializeRequest,
+    InitializeResult,
     JSONRPCMessage,
     JSONRPCNotification,
     Notification,
@@ -136,6 +141,114 @@ _SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 _RECEIVE_TIMEOUT = 3600.0
 _INITIAL_BACKOFF = 1.0
 _MAX_BACKOFF = 30.0
+
+# The experimental capability a channel server declares to be a channel. A
+# client may declare the same key in its OWN initialize capabilities to say
+# it consumes notifications/claude/channel; that declaration is the only
+# signal ``--auto-read client`` trusts. Neither Claude Code (2.1.x) nor Crush
+# sends it today: both opt a server in on the client side
+# (--dangerously-load-development-channels / --channels), send an identical
+# initialize either way, and silently drop events from a server they did not
+# opt in. A stdio write is therefore no evidence that anyone read the message.
+CHANNEL_CAPABILITY = "claude/channel"
+
+
+def client_declares_channel(capabilities: ClientCapabilities | None) -> bool:
+    """True when a client's initialize capabilities claim channel consumption.
+
+    Looks for ``capabilities.experimental["claude/channel"]`` — the same key
+    a channel server declares, mirrored onto the client side.
+    """
+    if capabilities is None or not capabilities.experimental:
+        return False
+    return CHANNEL_CAPABILITY in capabilities.experimental
+
+
+def _session_declares_channel(session: Any) -> bool:
+    """True when an MCP server session's client declared channel consumption.
+
+    Reads the client's initialize params off the SDK ``ServerSession``;
+    anything without them (not yet initialized, a test double) is False.
+    """
+    params = getattr(session, "client_params", None)
+    return client_declares_channel(getattr(params, "capabilities", None))
+
+
+@dataclass
+class StdioClientState:
+    """What the single stdio client said about itself at initialize.
+
+    Written once by :class:`ChannelClientMiddleware`, read by the forwarder
+    to decide whether a forwarded message may be auto-marked read.
+    """
+
+    initialized: bool = False
+    consumes_channel: bool = False
+    client_name: str = ""
+
+
+class ChannelClientMiddleware(Middleware):
+    """Record the stdio client's channel declaration at ``initialize``.
+
+    stdio channel mode has exactly one client and no per-message
+    acknowledgement, so the initialize handshake is the only place the server
+    can learn anything about whether that client reads channel events.
+    """
+
+    def __init__(self, state: StdioClientState) -> None:
+        self.state = state
+
+    async def on_initialize(
+        self,
+        context: MiddlewareContext[InitializeRequest],
+        call_next: CallNext[InitializeRequest, InitializeResult | None],
+    ) -> InitializeResult | None:
+        result = await call_next(context)
+        params = context.message.params
+        self.state.client_name = params.clientInfo.name
+        self.state.consumes_channel = client_declares_channel(params.capabilities)
+        self.state.initialized = True
+        receipts = _auto_read_permitted(
+            _Delivery(delivered=True, consumer_declared=self.state.consumes_channel)
+        )
+        logger.info(
+            "Channel client %r initialized: %s %s; auto-read=%s, so read "
+            "receipts are %s",
+            self.state.client_name,
+            "declared" if self.state.consumes_channel else "did not declare",
+            CHANNEL_CAPABILITY,
+            config.auto_read,
+            "ON" if receipts else "off",
+        )
+        return result
+
+
+class _Delivery(NamedTuple):
+    """Outcome of dispatching one channel notification.
+
+    ``delivered`` — at least one initialized client session was handed the
+    notification. ``consumer_declared`` — at least one of those sessions
+    declared at initialize that it consumes channel events.
+    """
+
+    delivered: bool
+    consumer_declared: bool
+
+
+def _auto_read_permitted(delivery: _Delivery) -> bool:
+    """Whether ``config.auto_read`` allows a read receipt for this delivery.
+
+    A receipt from a linked device is synced to the account's other devices,
+    so on a human's own number it marks the message read on their phone and
+    suppresses its notification. ``off`` (the default) never sends one;
+    ``client`` sends one only when a recipient declared channel consumption;
+    ``on`` trusts the operator that any delivered message was consumed.
+    """
+    if config.auto_read == "on":
+        return delivery.delivered
+    if config.auto_read == "client":
+        return delivery.consumer_declared
+    return False
 
 
 class _ChannelNotificationParams(NotificationParams):
@@ -362,16 +475,18 @@ def _routing_target(msg: MessageResponse) -> tuple[int | None, str | None]:
 
 async def _deliver_to_sessions(
     dispatch: Dispatch, content: str, meta: dict[str, str]
-) -> bool:
+) -> _Delivery:
     """Deliver one channel notification to each recipient session.
 
     Per-session failures are isolated and logged with the failed session's
     agent id, and the session is dropped from the registry — a closed
     stream is how a disconnected HTTP session announces itself — so the
-    agent reads as offline on the next dispatch. Returns True when at least
-    one session received the notification.
+    agent reads as offline on the next dispatch. ``delivered`` is True when
+    at least one session received the notification, ``consumer_declared``
+    when at least one of those declared channel consumption at initialize.
     """
     delivered = False
+    consumer_declared = False
     registry = get_session_registry()
     for agent_id, session_id, session in dispatch.recipients:
         send_notification = getattr(session, "send_notification", None)
@@ -390,28 +505,40 @@ async def _deliver_to_sessions(
                 )
             )
             delivered = True
+            consumer_declared = consumer_declared or _session_declares_channel(session)
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 "Channel forwarder: failed to dispatch channel notification "
                 f"to agent={agent_id} session={session_id}: {e}"
             )
             registry.unregister(session_id)
-    return delivered
+    return _Delivery(delivered=delivered, consumer_declared=consumer_declared)
 
 
 async def _dispatch_notification(
-    msg: MessageResponse, content: str, meta: dict[str, str], write_stream: Any
-) -> bool:
-    """Deliver one channel notification; returns True when anyone got it.
+    msg: MessageResponse,
+    content: str,
+    meta: dict[str, str],
+    write_stream: Any,
+    stdio_client: StdioClientState | None = None,
+) -> _Delivery:
+    """Deliver one channel notification and report who got it.
 
     In stdio channel mode this is the single write stream, exactly as before
-    routing existed. In HTTP channel mode (``config.routing_enabled``) the
-    recipients come from :func:`resolve_recipients`, and the notification's
-    meta discloses the outcome via ``route_status`` and ``routed_agent``.
+    routing existed. A stdio write is never acknowledged, so it counts as
+    delivered only once the client has finished ``initialize``, and as
+    consumed only when that client declared ``claude/channel`` there. In
+    HTTP channel mode (``config.routing_enabled``) the recipients come from
+    :func:`resolve_recipients`, and the notification's meta discloses the
+    outcome via ``route_status`` and ``routed_agent``.
     """
     if not config.routing_enabled:
         await write_stream.send(_channel_notification(content, meta))
-        return True
+        state = stdio_client or StdioClientState()
+        return _Delivery(
+            delivered=state.initialized,
+            consumer_declared=state.initialized and state.consumes_channel,
+        )
 
     target_timestamp, target_author = _routing_target(msg)
     dispatch = resolve_recipients(
@@ -435,12 +562,18 @@ async def _dispatch_notification(
     return await _deliver_to_sessions(dispatch, content, meta)
 
 
-async def _forward_channel_messages(write_stream: Any) -> None:
+async def _forward_channel_messages(
+    write_stream: Any, stdio_client: StdioClientState | None = None
+) -> None:
     """Background task: forward signal-cli messages to Claude as channel events.
 
     Runs alongside the MCP server. Reads messages from the signal-cli daemon's
     receive queue and pushes them as ``notifications/claude/channel`` so Claude
     sees them in real time without needing to poll ``receive_message``.
+
+    ``stdio_client`` carries what the stdio client declared at initialize
+    (see :class:`ChannelClientMiddleware`); it gates automatic read receipts
+    and is unused over HTTP, where each recipient session is checked instead.
 
     The forwarder survives daemon outages for the life of the server: if the
     daemon is unreachable at startup or drops mid-session, ``next_message``
@@ -509,7 +642,9 @@ async def _forward_channel_messages(write_stream: Any) -> None:
                     )
                     continue
                 content, meta = notification
-                await _dispatch_notification(msg, content, meta, write_stream)
+                await _dispatch_notification(
+                    msg, content, meta, write_stream, stdio_client
+                )
                 logger.info(
                     f"Channel forwarder: forwarded reaction from {msg.sender_id}"
                 )
@@ -547,18 +682,25 @@ async def _forward_channel_messages(write_stream: Any) -> None:
             content_parts.extend(_attachment_line(a) for a in msg.attachments)
             content = "\n".join(content_parts)
 
-            delivered = await _dispatch_notification(
-                msg, content, _base_meta(msg), write_stream
+            delivery = await _dispatch_notification(
+                msg, content, _base_meta(msg), write_stream, stdio_client
             )
             logger.info(f"Channel forwarder: forwarded message from {msg.sender_id}")
 
-            # Auto-mark as read so Signal shows the message as delivered/read.
-            # Sent at most once per message, only when someone actually
-            # received it (SPEC-0002 REQ "Single Read Receipt"). Never for
-            # sync-sent traffic: the account itself authored those, so a
-            # receipt would be the account telling itself it had read its
-            # own message.
-            if delivered and msg.sender_id and msg.timestamp and not msg.is_sync_sent:
+            # Auto-mark as read, only when --auto-read allows it for this
+            # delivery (off by default: a receipt from a linked device marks
+            # the message read on the account's phone and silences its
+            # notification, whether or not any agent read it). Sent at most
+            # once per message, only when someone actually received it
+            # (SPEC-0002 REQ "Single Read Receipt"). Never for sync-sent
+            # traffic: the account itself authored those, so a receipt would
+            # be the account telling itself it had read its own message.
+            if (
+                _auto_read_permitted(delivery)
+                and msg.sender_id
+                and msg.timestamp
+                and not msg.is_sync_sent
+            ):
                 try:
                     await _send_receipt(msg.sender_id, msg.timestamp)
                 except Exception:  # noqa: BLE001
@@ -584,13 +726,18 @@ async def run_channel_async() -> None:
 
     Declares the ``claude/channel`` experimental capability and starts a
     background task that forwards inbound signal-cli messages to Claude as
-    ``notifications/claude/channel`` events.
+    ``notifications/claude/channel`` events. The client's own initialize
+    capabilities are recorded so automatic read receipts can be gated on them.
     """
+    client_state = StdioClientState()
+    mcp.add_middleware(ChannelClientMiddleware(client_state))
     async with stdio_server() as (read_stream, write_stream):
         init_options = mcp._mcp_server.create_initialization_options(
-            experimental_capabilities={"claude/channel": {}}
+            experimental_capabilities={CHANNEL_CAPABILITY: {}}
         )
-        forwarder = asyncio.create_task(_forward_channel_messages(write_stream))
+        forwarder = asyncio.create_task(
+            _forward_channel_messages(write_stream, client_state)
+        )
         try:
             await mcp._mcp_server.run(read_stream, write_stream, init_options)
         except Exception:

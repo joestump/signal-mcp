@@ -31,7 +31,7 @@ from signal_mcp.rpc import (
     SignalRpcClient,
 )
 from signal_mcp.tools import receive_message
-from tests.helpers import run_tool
+from tests.helpers import initialized_client, run_tool
 
 
 # ---------------------------------------------------------------------------
@@ -531,7 +531,9 @@ class _SeqClient:
 def _drain_forwarder(client, stream, monkeypatch, real_sleep):
     async def scenario():
         monkeypatch.setattr(rpc, "client", client)
-        task = asyncio.create_task(_forward_channel_messages(stream))
+        task = asyncio.create_task(
+            _forward_channel_messages(stream, initialized_client())
+        )
         for _ in range(1000):
             if stream.sent:
                 break
@@ -557,6 +559,7 @@ class _CollectStream:
 def test_forwarder_survives_receipt_failure(monkeypatch):
     """A failing read receipt neither drops the message nor kills the forwarder."""
     monkeypatch.setattr(config, "prefix", "")
+    monkeypatch.setattr(config, "auto_read", "on")
     msg = MessageResponse(message="hi", sender_id="+15551234567", timestamp=1)
     client = _SeqClient([msg], receipt_fails=True)
     stream = _CollectStream()

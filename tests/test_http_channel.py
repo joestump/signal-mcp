@@ -131,6 +131,7 @@ def _configure(monkeypatch, port: int) -> None:
     monkeypatch.setattr(config, "auth_token", TOKEN)
     monkeypatch.setattr(config, "default_agent", "default-agent")
     monkeypatch.setattr(config, "trusted_senders", frozenset({OPERATOR}))
+    monkeypatch.setattr(config, "auto_read", "on")
     routing.reset_routing_state()
 
 

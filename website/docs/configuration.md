@@ -43,6 +43,7 @@ flag wins when both are set.
 | `--rpc-port` | `SIGNAL_MCP_RPC_PORT` | `7583` | Port of the signal-cli daemon JSON-RPC interface. |
 | `--channel` | `SIGNAL_MCP_CHANNEL` | `false` | Enable [Claude Channel mode](./channel-mode) (stdio by default; `--transport http` for the central server). |
 | `--prefix` | `SIGNAL_MCP_PREFIX` | *(none)* | Only forward messages starting with this prefix (channel mode); stripped before delivery. |
+| `--auto-read` | `SIGNAL_MCP_AUTO_READ` | `off` | Channel-mode read receipts: `off`, `client` (only for a client that declares `claude/channel`), or `on` (a bare `--auto-read`). Receipts mark messages read on the account's phone. See [Read receipts](./channel-mode#read-receipts---auto-read). |
 | `--trusted-recipient` | `SIGNAL_MCP_TRUSTED_RECIPIENTS` | *(none)* | Outbound allowlist — numbers/group ids the agent may message. Repeatable flag; comma-separated env var. Empty = all allowed. |
 | `--trusted-sender` | `SIGNAL_MCP_TRUSTED_SENDERS` | *(none)* | Inbound allowlist — authors whose messages reach the agent (channel mode). Defaults to `--operator` when unset. |
 | `--prompts-dir` | `SIGNAL_MCP_PROMPTS_DIR` | `~/.config/signal-mcp/prompts` | Directory of user-defined `*.md` prompt templates. |
