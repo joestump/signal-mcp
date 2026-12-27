@@ -23,6 +23,26 @@ DEFAULT_ATTACHMENTS_DIR = "~/.local/share/signal-cli/attachments"
 ATTACHMENT_TRANSFER_MODES = ("auto", "path", "data-uri")
 DEFAULT_ATTACHMENT_MAX_BYTES = 26214400  # 25 MB
 
+# Channel-mode automatic read receipts. A read receipt from a linked device
+# is synced to the account's other devices (signal-cli 0.14.x), so when the
+# daemon is linked to a human's own number every receipt marks the message
+# read on their phone and silences its notification. Hence OFF by default:
+#   off    — never send one automatically (the agent can still call mark_read)
+#   client — only when the receiving client declared, at initialize, that it
+#            consumes channel events (capabilities.experimental
+#            ["claude/channel"]); no shipping client declares this yet
+#   on     — every delivered message; the operator vouches that the client
+#            consumes channel events (e.g. a bot on its own number)
+AUTO_READ_MODES = ("off", "client", "on")
+_AUTO_READ_ALIASES = {
+    "1": "on",
+    "true": "on",
+    "yes": "on",
+    "0": "off",
+    "false": "off",
+    "no": "off",
+}
+
 
 @dataclass
 class SignalConfig:
@@ -50,6 +70,9 @@ class SignalConfig:
     trusted_senders: frozenset[str] = field(default_factory=frozenset)
     channel_mode: bool = False
     prefix: str = ""
+    # Channel-mode automatic read receipts: one of AUTO_READ_MODES. Off by
+    # default — see AUTO_READ_MODES for why a receipt is risky.
+    auto_read: str = "off"
     # Directory of user-defined prompt templates (*.md files with YAML
     # frontmatter). A missing directory simply means no user prompts.
     prompts_dir: Path = field(
@@ -132,6 +155,21 @@ def _env_tristate(name: str) -> bool | None:
     if not raw:
         return None
     return raw in ("1", "true", "yes", "on")
+
+
+def _normalize_auto_read(value: str | None) -> str | None:
+    """Map an auto-read setting onto one of :data:`AUTO_READ_MODES`.
+
+    Blank means the default (``off``). The env var is usually written as a
+    boolean, so ``1/true/yes`` mean ``on`` and ``0/false/no`` mean ``off``.
+    Returns ``None`` for anything else so the caller can report it.
+    """
+    raw = (value or "").strip().lower()
+    if not raw:
+        return "off"
+    if raw in AUTO_READ_MODES:
+        return raw
+    return _AUTO_READ_ALIASES.get(raw)
 
 
 def _load_trusted_senders(cli_senders: list[str]) -> frozenset[str]:
@@ -262,6 +300,21 @@ def parse_args(argv: list[str] | None = None) -> SignalConfig:
         help="Only forward messages starting with this prefix (channel mode). "
         "The prefix must end on a word boundary and is stripped before "
         "delivery. (env: SIGNAL_MCP_PREFIX)",
+    )
+    parser.add_argument(
+        "--auto-read",
+        nargs="?",
+        const="on",
+        default=os.environ.get("SIGNAL_MCP_AUTO_READ", "off"),
+        metavar="MODE",
+        help="Channel mode: send a read receipt for each forwarded message. "
+        "'off' never does (the agent can still call mark_read); 'client' "
+        "only when the client declared at initialize that it consumes "
+        "channel events (no shipping client does yet); 'on' (or a bare "
+        "--auto-read) for every delivered message. Receipts sync to the "
+        "account's other linked devices, so on a human's own number they "
+        "mark messages read on the phone and silence its notifications. "
+        "(default: off, env: SIGNAL_MCP_AUTO_READ)",
     )
     parser.add_argument(
         "--prompts-dir",
@@ -518,6 +571,13 @@ def parse_args(argv: list[str] | None = None) -> SignalConfig:
                 "--allow-unauthenticated is only permitted on a loopback bind "
                 f"(got --host {args.host!r})"
             )
+    auto_read = _normalize_auto_read(args.auto_read)
+    if auto_read is None:
+        parser.error(
+            f"invalid auto-read mode {args.auto_read!r} "
+            f"(--auto-read / SIGNAL_MCP_AUTO_READ takes "
+            f"{', '.join(repr(m) for m in AUTO_READ_MODES)})"
+        )
     log_level = args.log_level.upper()
     if log_level not in LOG_LEVELS:
         parser.error(
@@ -552,6 +612,7 @@ def parse_args(argv: list[str] | None = None) -> SignalConfig:
     config.trusted_senders = _load_trusted_senders(args.trusted_senders)
     config.channel_mode = args.channel
     config.prefix = args.prefix
+    config.auto_read = auto_read
     config.prompts_dir = Path(args.prompts_dir).expanduser()
     config.log_level = log_level
     config.attachments_dir = os.path.expanduser(args.attachments_dir)

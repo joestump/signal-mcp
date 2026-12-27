@@ -37,7 +37,7 @@ The pieces:
 - **Route table** — every successful `send` records its Signal timestamp in a bounded, in-memory table mapping *timestamp → agent id* (default: 7-day TTL, 10,000 entries, FIFO eviction). It is never persisted: a server restart forgets routes, and replies to pre-restart messages fall back gracefully (see below). It is not the conversation buffer and holds no message content beyond a 256-byte preview.
 - **Reply dispatch** — a reply you type on the phone is a Signal `quote` of the original message. The forwarder resolves the quoted timestamp against the route table and delivers the `notifications/claude/channel` event to that agent's live sessions **only**. Emoji reactions route identically.
 - **Default agent** — traffic that cannot be routed goes to the `--default-agent` id (or fans out to every live session when none is configured), so some agent always answers.
-- **One read receipt** — exactly one per delivered message, no matter how many sessions received it.
+- **One read receipt** — at most one per delivered message, no matter how many sessions received it, and only when [`--auto-read`](./channel-mode#read-receipts---auto-read) allows it (off by default; `client` mode requires a recipient session that declared `claude/channel`).
 
 ## The routing decision
 

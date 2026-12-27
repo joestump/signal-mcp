@@ -178,6 +178,18 @@ The server SHALL accept `--default-agent AGENT_ID` (env `SIGNAL_MCP_DEFAULT_AGEN
 
 In HTTP channel mode the server SHALL send at most one read receipt per forwarded inbound message, after dispatch, regardless of how many sessions received it, and SHALL send none when no session received it. Receipts MUST NOT be sent for sync-sent envelopes or reactions, as today.
 
+Automatic receipts are further gated by `--auto-read` (`SIGNAL_MCP_AUTO_READ`), which defaults to `off`: a receipt from a linked device is synced to the account's other devices, so on a person's own number it marks the message read on their phone and suppresses its notification. With `off` the server SHALL send no automatic receipt. With `client` it SHALL send one only when at least one session that received the notification declared `capabilities.experimental["claude/channel"]` in its `initialize` request. With `on` it SHALL send one whenever a session received the notification.
+
+#### Scenario: Auto-read off by default
+
+- **WHEN** a message is delivered and `--auto-read` is not set
+- **THEN** no `sendReceipt` RPC is issued
+
+#### Scenario: Client mode needs a declaring recipient
+
+- **WHEN** `--auto-read client` is set and the message reaches only sessions whose clients did not declare `claude/channel`
+- **THEN** no `sendReceipt` RPC is issued
+
 #### Scenario: Receipt is sent once for a fan-out
 
 - **WHEN** a non-reply message is delivered to three live sessions

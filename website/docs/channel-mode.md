@@ -25,7 +25,7 @@ flowchart LR
 
     phone ==> signal ==> daemon ==> mcp
     mcp ==>|"notifications/claude/channel"| agent
-    mcp -.->|"sendReceipt · auto mark-read to author"| daemon
+    mcp -.->|"sendReceipt · only with --auto-read"| daemon
 
     classDef phone fill:#cabcf6,stroke:#7c96f5,stroke-width:2px,color:#17171b;
     classDef plain fill:#f2f2f5,stroke:#c9c9d1,stroke-width:2px,color:#2b2b31;
@@ -105,6 +105,34 @@ The check always applies to the message **author** (the envelope `source`), neve
 
 In normal (polling) mode the same filter applies to `receive_message`, but only when trusted senders are configured — unconfigured polling is unchanged.
 
+## Read receipts (`--auto-read`)
+
+Channel mode does **not** mark forwarded messages as read unless you turn it on. A read receipt sent from signal-cli is synced to the account's other linked devices (signal-cli 0.14.x), so when the daemon is linked to **your own number** every receipt marks the message read on your phone, and the phone then skips the notification. A session that is not really listening still triggers one, and you miss messages you never saw.
+
+Neither Claude Code nor Crush tells the server whether it consumes channel events. Both opt a server in on the client side (`--dangerously-load-development-channels server:signal`, `--channels signal`), send the same `initialize` either way, and silently drop events from a server they did not opt in. So a stdio write proves nothing, and the default is off.
+
+| Mode | Behaviour |
+|------|-----------|
+| `off` *(default)* | Never send a read receipt automatically. The agent can still call [`mark_read`](./tools#mark_read) for a message it actually handled. |
+| `client` | Send one only when the receiving client declared `capabilities.experimental["claude/channel"]` in its `initialize` request. No shipping client declares this yet, so today this behaves like `off` for Claude Code and Crush. |
+| `on` | Send one for every delivered message: you vouch that the client consumes channel events. Use it only when no person's phone shares the account, such as an agent with its own Signal number. |
+
+```bash
+signal-mcp --operator +15551234567 --account +15555550100 --channel --auto-read on
+```
+
+Or via environment variable (`1`/`true`/`yes` mean `on`, `0`/`false`/`no` mean `off`):
+
+```json
+{
+  "env": {
+    "SIGNAL_MCP_AUTO_READ": "client"
+  }
+}
+```
+
+Whatever the mode, a receipt goes out only after the client has finished `initialize`, at most once per message, and never for reactions, sync-sent messages, or messages dropped by the sender or prefix filters. Over HTTP (`--transport http`), `client` mode checks each session that actually received the event. On startup and at `initialize` the server logs the mode and whether the client declared the capability, so `signal-mcp` logs show why a message was or was not marked read.
+
 ## Prefix filtering
 
 If you use Note to Self for things other than Claude, set a prefix so only tagged messages are forwarded. The prefix is stripped before delivery:
@@ -166,3 +194,4 @@ Agents have two ways to respond:
 - The channel server runs locally and communicates over stdio — no network exposure for the MCP protocol itself.
 - signal-cli as a linked device receives everything your phone receives, so inbound messages are gated on the **trusted senders** allowlist (see above). In channel mode this is deny-by-default: with nothing configured, only your own messages (`--operator`) reach the agent.
 - Use **prefix filtering** on top of sender gating to limit *which* of the trusted messages reach Claude — the prefix filters content, the allowlist filters identity.
+- Leave **`--auto-read` off** when the daemon is linked to a person's own number: every automatic receipt marks the message read on their phone and silences its notification. See [Read receipts](#read-receipts---auto-read).

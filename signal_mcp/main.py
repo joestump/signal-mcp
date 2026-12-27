@@ -117,6 +117,15 @@ def _log_startup(cfg: SignalConfig) -> None:
         f"(transport={cfg.transport}, daemon {cfg.rpc_host}:{cfg.rpc_port}, "
         f"channel={cfg.channel_mode}, prefix={cfg.prefix!r})"
     )
+    if cfg.channel_mode:
+        logger.info(f"Channel auto-read receipts: {cfg.auto_read}")
+        if cfg.auto_read == "on":
+            logger.warning(
+                "--auto-read on: every forwarded message is marked read. The "
+                "receipt syncs to the account's other linked devices, so if "
+                f"{cfg.account} is a person's own number their phone shows "
+                "these messages as read and does not notify"
+            )
     if cfg.trusted_recipients:
         logger.info(
             f"Trusted recipients enforced ({len(cfg.trusted_recipients)} "

@@ -23,6 +23,7 @@ reactions — through a long-running `signal-cli daemon`.
 - [Claude Channel mode](#claude-channel-mode)
   - [How it works](#how-channel-mode-works)
   - [Channel mode configuration](#channel-mode-configuration)
+  - [Read receipts](#read-receipts---auto-read)
   - [Prefix filtering](#prefix-filtering)
   - [Claude Code channel setup](#claude-code-channel-setup)
   - [Central HTTP channel mode and reply routing](#central-http-channel-mode-and-reply-routing)
@@ -440,6 +441,11 @@ moment it arrives.
   knows to expect push notifications.
 - A background task listens on the signal-cli daemon and forwards each text
   message as a `notifications/claude/channel` notification.
+- **Forwarded messages are not marked read by default.** A read receipt
+  syncs to the account's other linked devices, so on your own number it
+  marks the message read on your phone and silences the notification —
+  even when no agent is really listening. Opt in with `--auto-read`; see
+  [Read receipts](#read-receipts---auto-read).
 - **Emoji reactions are forwarded too** — react to one of the agent's
   messages from your phone and the agent sees it as its own channel event
   with a body like `[reaction: 👍 to message 1744185565466 from
@@ -475,12 +481,45 @@ moment it arrives.
 | --- | --- | --- | --- |
 | `--channel` | `SIGNAL_MCP_CHANNEL` | `false` | Enable Claude Channel mode. |
 | `--prefix` | `SIGNAL_MCP_PREFIX` | *(none)* | Only forward messages starting with this prefix (case-insensitive). The prefix is stripped before delivery. |
+| `--auto-read` | `SIGNAL_MCP_AUTO_READ` | `off` | Send read receipts for forwarded messages: `off`, `client`, or `on` (a bare `--auto-read`). See [Read receipts](#read-receipts---auto-read). |
 
 All other flags (`--operator`, `--rpc-host`, `--rpc-port`,
 `--trusted-recipient`, `--trusted-sender`) work the same as in normal mode.
 Note that inbound gating is **deny-by-default** in channel mode — with no
 trusted senders configured, only messages from `--operator` are forwarded. See
 [Restricting senders](#restricting-senders-inbound-security).
+
+### Read receipts (`--auto-read`)
+
+Channel mode used to mark every forwarded message as read. It no longer does
+unless you opt in, because a read receipt from signal-cli is synced to the
+account's other linked devices (signal-cli 0.14.x). When the daemon is linked
+to **your own number**, each receipt marks the message read on your phone,
+and the phone skips the notification. Any session running with `--channel`
+triggered one, even a client that had not loaded the server as a channel and
+discarded every event, so messages went silently "read" that nobody saw.
+
+The server cannot tell whether a client consumes channel events. Claude Code
+(`--dangerously-load-development-channels server:signal`) and Crush
+(`--channels signal`) both decide on the client side, send an identical
+`initialize` either way, and drop events from a server they did not opt in
+without telling it.
+
+| Mode | Behaviour |
+| --- | --- |
+| `off` *(default)* | Never send a receipt automatically. The agent can still call `mark_read` for a message it handled. |
+| `client` | Only when the receiving client declared `capabilities.experimental["claude/channel"]` at `initialize`. No shipping client declares it yet, so this behaves like `off` for Claude Code and Crush today. |
+| `on` | Every delivered message: you vouch the client consumes channel events. Use it only when no person's phone shares the account, such as an agent with its own number. |
+
+```bash
+signal-mcp --operator +15551234567 --account +15555550100 --channel --auto-read on
+```
+
+`SIGNAL_MCP_AUTO_READ` takes the same values; `1`/`true`/`yes` mean `on` and
+`0`/`false`/`no` mean `off`. In every mode a receipt goes out only after the
+client finishes `initialize`, at most once per message, and never for
+reactions, sync-sent messages, or filtered messages. Over HTTP, `client` mode
+checks each session that actually received the event.
 
 ### Prefix filtering
 
@@ -546,8 +585,9 @@ streamable HTTP (SPEC-0002 / ADR-0002):
   (`unrouted` / `unknown` / `agent_offline`) and `routed_agent` in `meta`
   plus the quoted text, so the receiving agent knows it is acting on another
   agent's behalf.
-- Exactly one read receipt is sent per delivered message, no matter how many
-  sessions received it.
+- At most one read receipt is sent per delivered message, no matter how many
+  sessions received it, and only when `--auto-read` allows it (see
+  [Read receipts](#read-receipts---auto-read)).
 
 Every channel notification (stdio and HTTP) now also carries
 `in_reply_to_timestamp`, `in_reply_to_author`, and `in_reply_to_text` in
@@ -629,8 +669,8 @@ quoted text, so the receiving agent can act with the sender's context.
 
 ## Tools
 
-The server exposes **seven** tools. In channel mode, messages are automatically
-marked as read when forwarded. Every `send_*` and `mark_read` tool returns
+The server exposes **seven** tools. In channel mode, forwarded messages are
+marked as read only when `--auto-read` allows it (off by default). Every `send_*` and `mark_read` tool returns
 `{"message": "..."}` on success; failures (including recipients blocked by the
 allowlist) are reported as proper MCP tool errors (`isError`) with the reason
 in the error message, not as an `{"error": ...}` payload inside a successful
@@ -882,8 +922,11 @@ dropped over an S3 problem.
 
 ### `mark_read(sender, target_timestamp)`
 
-Mark a received message as read in Signal. Useful in normal (polling) mode
-after `receive_message` returns. In channel mode this is done automatically.
+Mark a received message as read in Signal. Useful after `receive_message`
+returns, or in channel mode for a message the agent actually handled. Channel
+mode sends receipts automatically only with `--auto-read` (off by default).
+The receipt syncs to the account's other linked devices, so on a person's
+own number it also marks the message read on their phone.
 
 - `sender` *(str)* — the sender's phone number (use `sender_id` from the
   received message).

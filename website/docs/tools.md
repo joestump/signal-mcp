@@ -127,7 +127,7 @@ accounts again.
 
 ## `mark_read`
 
-Mark a received message as read in Signal. In channel mode this happens automatically when a message is forwarded. In normal (polling) mode, call this after `receive_message` to send a read receipt.
+Mark a received message as read in Signal. Call this after `receive_message`, or for a channel message the agent has actually handled. Channel mode sends receipts on its own only when `--auto-read` allows it (off by default; see [Read receipts](./channel-mode#read-receipts---auto-read)). The receipt is synced to the account's other linked devices, so on a person's own number it also marks the message read on their phone.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

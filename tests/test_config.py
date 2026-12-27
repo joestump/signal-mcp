@@ -51,3 +51,72 @@ def test_operator_and_account_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     parse_args([])
     assert config.operator == "+15550000001"
     assert config.account == "+353871760709"
+
+
+# --- --auto-read / SIGNAL_MCP_AUTO_READ ---------------------------------------
+
+_OP = ["--operator", "+15550000001"]
+
+
+def test_auto_read_defaults_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SIGNAL_MCP_AUTO_READ", raising=False)
+    parse_args([*_OP, "--channel"])
+    assert config.auto_read == "off"
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["--auto-read"], "on"),
+        (["--auto-read", "on"], "on"),
+        (["--auto-read", "client"], "client"),
+        (["--auto-read", "off"], "off"),
+        (["--auto-read=CLIENT"], "client"),
+    ],
+)
+def test_auto_read_flag(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: str
+) -> None:
+    monkeypatch.delenv("SIGNAL_MCP_AUTO_READ", raising=False)
+    parse_args([*_OP, "--channel", *argv])
+    assert config.auto_read == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("1", "on"),
+        ("true", "on"),
+        ("yes", "on"),
+        ("on", "on"),
+        ("client", "client"),
+        ("0", "off"),
+        ("false", "off"),
+        ("", "off"),
+    ],
+)
+def test_auto_read_env(
+    monkeypatch: pytest.MonkeyPatch, value: str, expected: str
+) -> None:
+    monkeypatch.setenv("SIGNAL_MCP_AUTO_READ", value)
+    parse_args([*_OP, "--channel"])
+    assert config.auto_read == expected
+
+
+def test_auto_read_flag_overrides_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit flag beats the environment, in both directions."""
+    monkeypatch.setenv("SIGNAL_MCP_AUTO_READ", "on")
+    parse_args([*_OP, "--channel", "--auto-read", "off"])
+    assert config.auto_read == "off"
+    monkeypatch.setenv("SIGNAL_MCP_AUTO_READ", "off")
+    parse_args([*_OP, "--channel", "--auto-read"])
+    assert config.auto_read == "on"
+
+
+@pytest.mark.parametrize("value", ["always", "read", "2"])
+def test_auto_read_rejects_unknown_modes(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("SIGNAL_MCP_AUTO_READ", value)
+    with pytest.raises(SystemExit):
+        parse_args([*_OP, "--channel"])

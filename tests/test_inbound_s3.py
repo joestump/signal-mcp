@@ -26,6 +26,7 @@ from signal_mcp import rpc, s3
 from signal_mcp.channel import _attachment_line, _forward_channel_messages
 from signal_mcp.config import config
 from signal_mcp.parse import Attachment, MessageResponse
+from tests.helpers import initialized_client
 
 TS = 1744185565466  # a fixed message timestamp (ms since epoch)
 
@@ -278,7 +279,9 @@ def _run_forwarder(messages):
 
     async def _runner():
         with patch.object(rpc, "client", fake):
-            task = asyncio.create_task(_forward_channel_messages(stream))
+            task = asyncio.create_task(
+                _forward_channel_messages(stream, initialized_client())
+            )
             await asyncio.sleep(0.15)
             task.cancel()
             try:
@@ -324,6 +327,7 @@ def test_forwarder_falls_back_and_still_delivers_on_upload_failure(monkeypatch):
         raise s3.S3Error("s3 down")
 
     monkeypatch.setattr(s3, "upload_file", boom)
+    monkeypatch.setattr(config, "auto_read", "on")
 
     att = _attachment()
     msg = MessageResponse(
